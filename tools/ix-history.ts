@@ -7,7 +7,7 @@
  * for a symbol or the workspace. Requires Ix Pro.
  */
 
-import { runIx } from "../runtime/cli.ts";
+import { failureDetail, runIx } from "../runtime/cli.ts";
 import { formatIxError, parseIxError, type IxError } from "../runtime/ix-error.ts";
 import { toolCwd } from "../runtime/paths.ts";
 
@@ -95,7 +95,16 @@ export async function execute(
   // Decisions
   if (include.includes("decisions") || include.includes("briefing")) {
     const found = params.topic ? await fetchDecisions(params.topic, dir) : null;
-    sections.push(formatDecisions(found ?? rows<Decision>(briefingData.recentDecisions)));
+    if (found && "error" in found) {
+      sections.push(
+        `**Decisions on this topic:** could not be listed — ${found.error}`,
+        "The briefing's decisions below are not filtered by topic.",
+        "",
+      );
+    }
+    sections.push(
+      formatDecisions(found && "decisions" in found ? found.decisions : rows<Decision>(briefingData.recentDecisions)),
+    );
   }
 
   // Bugs
@@ -154,24 +163,38 @@ function rows<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value.filter((r) => r !== null && typeof r === "object") as T[]) : [];
 }
 
+type DecisionsResult = { decisions: Decision[] } | { error: string };
+
 /**
- * The decisions on `topic`, or null when they could not be listed, so the
- * caller can fall back to the briefing's.
+ * The decisions on `topic`, or why they could not be listed.
  *
- * Ix Pro lists them with `ix decide list`, which replaced `ix decisions`; an
- * older Pro has only the latter. Both print a bare array. `{"decisions": [...]}`
- * is accepted as well. An error record has neither shape, so it is never read
- * as "no decisions".
+ * Ix Pro 0.2.0 and older have `ix decisions`; newer Pro replaced it with
+ * `ix decide list`. `ix decisions` always runs first, and `ix decide list` only
+ * when ix says it has no such command, not after any other error (a backend
+ * that is down, a timeout): Pro 0.2.0 has no `list` subcommand, and its
+ * `ix decide` records decisions. Both commands print a bare array;
+ * `{"decisions": [...]}` is accepted too. An error record is an error, never
+ * "no decisions".
  */
-async function fetchDecisions(topic: string, dir: string): Promise<Decision[] | null> {
-  for (const command of [["decide", "list"], ["decisions"]]) {
-    const run = await runIx([...command, "--topic", topic, "--format", "json"], dir);
-    if (!run || run.exitCode !== 0 || parseIxError(run.stdout)) continue;
-    const parsed = parseJson(run.stdout);
-    const list = Array.isArray(parsed) ? parsed : (parsed as { decisions?: unknown } | null)?.decisions;
-    if (Array.isArray(list)) return rows<Decision>(list);
+async function fetchDecisions(topic: string, dir: string): Promise<DecisionsResult> {
+  const options = ["--topic", topic, "--format", "json"];
+  let run = await runIx(["decisions", ...options], dir);
+  if (run && !run.timedOut && run.exitCode !== 0 && UNKNOWN_DECISIONS.test(stripAnsi(run.stderr))) {
+    run = await runIx(["decide", "list", ...options], dir);
   }
-  return null;
+  const ixErr = run ? parseIxError(run.stdout) : null;
+  if (ixErr) return { error: ixErr.message };
+  if (!run || run.exitCode !== 0) return { error: stripAnsi(failureDetail(run)) };
+  const parsed = parseJson(run.stdout);
+  const list = Array.isArray(parsed) ? parsed : (parsed as { decisions?: unknown } | null)?.decisions;
+  return Array.isArray(list) ? { decisions: rows<Decision>(list) } : { error: "ix printed no list of decisions" };
+}
+
+const UNKNOWN_DECISIONS = /^error: unknown command 'decisions'/m;
+
+/** ix colours its stderr even when piped. */
+function stripAnsi(text: string): string {
+  return text.replace(/\u001b\[[0-9;]*m/g, "");
 }
 
 function formatDecisions(decisions: Decision[]): string {

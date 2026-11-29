@@ -265,7 +265,8 @@ ix map          # build initial graph
 - Runs `ix briefing --format json`; Pro is available when it succeeds, even with a `null` revision (the revision line is then left out)
 - If Pro is unavailable, returns a graceful message explaining what requires Pro
 - If Pro is available, fetches the requested data sections
-- With `topic`, runs `ix decide list --topic <topic>` for filtered decisions, then `ix decisions --topic <topic>` (older Pro) if that fails. If both fail, shows the briefing's recent decisions
+- With `topic`, runs `ix decisions --topic <topic>` for filtered decisions. Only if ix answers `unknown command 'decisions'` (newer Pro) does it run `ix decide list --topic <topic>`
+- If the decisions can't be listed, shows the error, then the briefing's recent decisions, marked as not filtered by topic. An empty list for the topic is shown as none
 
 **Pro features:**
 - `decisions` — recorded architectural decisions
