@@ -143,7 +143,7 @@ describe("ix-impact on real output", () => {
     expect(output).toContain("**Verdict:** NEEDS CHANGE PLAN");
     expect(output).toContain("- Direct importers: 18");
     expect(output).toContain("- Callers of its members: 33");
-    expect(output).toContain("- Total reaching it: 51");
+    expect(output).toContain("- Total reaching it: 33");
     expect(output).toContain("- Subsystems affected: Runtime, Explain, Plugins, Impact");
     expect(output).toContain("`safeRun` (12 callers) — runtime/cli.ts");
     // A file has no callers of its own: `ix callers <file>` is a text search.
@@ -265,7 +265,7 @@ describe("ix-docs-tool on real output", () => {
     expect(output).toContain("**Contains:** 1 interface, 3 functions");
     expect(output).toContain("- `safeRun` (11 callers) — shared-utility");
     expect(output).toContain("- `IxRun` (11 callers) — shared-utility");
-    expect(output).toContain("**Change risk:** HIGH (51 callers/importers/dependents reach it)");
+    expect(output).toContain("**Change risk:** HIGH (33 callers/importers/dependents reach it)");
     expectNoMissedFields(output);
   });
 });

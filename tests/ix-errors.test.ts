@@ -439,7 +439,7 @@ exit 3`,
     expect(out).not.toContain("Review the callers and run tests");
   });
 
-  test("ix-history: `ix decisions` failing falls back to the briefing's decisions", async () => {
+  test("ix-history: listing decisions failing falls back to the briefing's decisions", async () => {
     // A briefing with only the fields ix-history reads (tools/ix-history.ts);
     // Ix Pro's full briefing is not in this repository.
     const briefing = JSON.stringify({
@@ -452,7 +452,7 @@ exit 3`,
       `
 case "\${1:-}" in
   briefing) echo ${sq(briefing)}; exit 0 ;;
-  decisions) cat ${sq(fixture(UNREACHABLE))}; exit 1 ;;
+  decide|decisions) cat ${sq(fixture(UNREACHABLE))}; exit 1 ;;
 esac
 exit 3`,
       { IX_DISABLE_LLM_FORMAT: "1" },
@@ -460,5 +460,95 @@ exit 3`,
     expect(out).toContain("**Revision:** 42");
     expect(out).toContain("Keep the graph read-only from hooks");
     expect(out).not.toContain("**Recent decisions:** none");
+  });
+});
+
+// ─── ix-history with Ix Pro, and dependents counted once (#51) ──────────────
+
+describe("ix-history reads what Ix Pro prints", () => {
+  const history = (params: Record<string, unknown>, body: string) =>
+    runTool("ix-history.ts", params, `${body}\nexit 3`, { IX_DISABLE_LLM_FORMAT: "1" });
+  const BRIEFING = JSON.stringify({
+    revision: null,
+    recentDecisions: [{ id: "d0", name: "From the briefing", rationale: "Not filtered by topic" }],
+    openBugs: [{ id: "b1", title: "Cache is stale", severity: "high", status: "open" }],
+    recentChanges: [{ patchId: "p1", intent: "Ingest the repo", rev: 7, timestamp: "2026-10-02T00:00:00Z" }],
+    activeGoals: [{ id: "g1", name: "Ship the importer" }],
+    activePlans: [{ id: "pl1", name: "Importer plan" }],
+  });
+  const NODES = JSON.stringify([
+    { id: "d1", kind: "decision", name: "Keep hooks read-only", attrs: { rationale: "Hooks run on every call" } },
+  ]);
+
+  test("Pro is detected with a null revision, and records are named by `name`", async () => {
+    const out = await history({}, `case "$1" in briefing) echo ${sq(BRIEFING)}; exit 0 ;; esac`);
+    expect(out).not.toContain("Ix Pro not available");
+    expect(out).not.toContain("**Revision:**");
+    expect(out).toContain("- From the briefing\n  Not filtered by topic");
+    expect(out).toContain("- Cache is stale [high]");
+    expect(out).toContain("- Ingest the repo (2026-10-02T00:00:00Z)");
+    expect(out).toContain("- Ship the importer (g1)");
+    expect(out).toContain("- Importer plan (pl1)");
+    expect(out).not.toContain("(untitled)");
+  });
+
+  test("a topic lists the bare array `ix decide list` prints, whatever `include` says", async () => {
+    for (const include of [["briefing"], ["decisions"]]) {
+      const out = await history(
+        { topic: "hooks", include },
+        `case "$1 \${2:-}" in
+  "briefing "*) echo ${sq(BRIEFING)}; exit 0 ;;
+  "decide list") echo ${sq(NODES)}; exit 0 ;;
+esac`,
+      );
+      expect(out).toContain("- Keep hooks read-only\n  Hooks run on every call");
+      expect(out).not.toContain("From the briefing");
+    }
+  });
+
+  test("an older Pro without `ix decide list` is asked with `ix decisions`, in either shape", async () => {
+    for (const body of [NODES, `{"decisions":${NODES}}`]) {
+      const out = await history(
+        { topic: "hooks" },
+        `case "$1" in
+  briefing) echo ${sq(BRIEFING)}; exit 0 ;;
+  decide) echo "error: unknown option '--topic'" >&2; exit 1 ;;
+  decisions) echo ${sq(body)}; exit 0 ;;
+esac`,
+      );
+      expect(out).toContain("- Keep hooks read-only");
+      expect(out).not.toContain("From the briefing");
+    }
+  });
+
+  test("no decisions on a topic is none, not the briefing's", async () => {
+    const out = await history(
+      { topic: "hooks", include: ["decisions"] },
+      `case "$1" in briefing) echo ${sq(BRIEFING)}; exit 0 ;; decide) echo "[]"; exit 0 ;; esac`,
+    );
+    expect(out).toContain("**Recent decisions:** none");
+    expect(out).not.toContain("From the briefing");
+  });
+
+  test("without Pro it says so", async () => {
+    const out = await history({ topic: "hooks" }, `echo "requires Ix Pro" >&2; exit 1`);
+    expect(out).toContain("**Ix Pro not available.**");
+  });
+});
+
+describe("ix-impact and ix-docs-tool count dependents as ix-decide does", () => {
+  test("an importer that is also a dependent is counted once", async () => {
+    const ix = `
+case "\${1:-}" in
+  impact) cat ${sq(fixture("synthetic/impact-file-dependentlist.json"))}; exit 0 ;;
+  locate) cat ${sq(fixture("success/locate.json"))}; exit 0 ;;
+  overview) cat ${sq(fixture("success/overview.json"))}; exit 0 ;;
+esac
+exit 3`;
+    const env = { IX_DISABLE_LLM_FORMAT: "1" };
+    const impact = await runTool("ix-impact.ts", { target: "src/foo.ts" }, ix, env);
+    expect(impact).toContain("- Total reaching it: 3");
+    const docs = await runTool("ix-docs-tool.ts", { target: "src/foo.ts", depth: "full" }, ix, env);
+    expect(docs).toContain("(3 callers/importers/dependents reach it)");
   });
 });
