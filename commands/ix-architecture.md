@@ -80,6 +80,8 @@ If Pro is available, after the analysis completes:
 ```bash
 ix decisions --format json
 ```
+Only if ix answers `unknown command 'decisions'`, run `ix decide list --format json` instead. Never run it first, and never add `--rationale`: Ix Pro 0.2.0 has no `list` subcommand, and its `ix decide` records decisions. Report any other error, except that Ix Pro is required: then skip this step.
+
 Append a **Recorded Decisions** section cross-referencing relevant design decisions against the findings — especially decisions that affect god-modules, high-coupling regions, or the hotspots identified.
 
 ## Output
@@ -126,7 +128,7 @@ Highest-risk components (central + poorly bounded):
 [Specific reorganizations or extractions that would raise cohesion / lower coupling]
 
 ## Recorded Decisions **[Pro]**
-[Relevant architectural decisions from ix decisions — omit section if none or Pro unavailable]
+[Relevant architectural decisions recorded in Ix Pro — omit section if none or Pro unavailable]
 ```
 
 **Every number in this report must come directly from ix output.** Label each finding with the metric it's based on.

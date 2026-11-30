@@ -90,6 +90,8 @@ If Pro is available and `recentDecisions` from the briefing is non-empty, check 
 ```bash
 ix decisions --topic <resolved-symbol> --format json
 ```
+Only if ix answers `unknown command 'decisions'`, run `ix decide list --topic <resolved-symbol> --format json` instead. Never run it first, and never add `--rationale`: Ix Pro 0.2.0 has no `list` subcommand, and its `ix decide` records decisions. Report any other error, except that Ix Pro is required: then skip this step.
+
 Include any relevant decisions in the output under **Design context**.
 
 ## Output
