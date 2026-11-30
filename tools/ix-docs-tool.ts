@@ -12,6 +12,7 @@ import { safeRun } from "../runtime/cli.ts";
 import { formatIxError, parseIxError } from "../runtime/ix-error.ts";
 import { mapStaleFromJson, mapStaleLine, type MapStale } from "../runtime/map-stale.ts";
 import { toolCwd } from "../runtime/paths.ts";
+import { dependentCount } from "./ix-decide.ts";
 
 export const name = "ix-docs-tool";
 export const description =
@@ -186,12 +187,10 @@ export async function execute(
         const impact = JSON.parse(impactOut) as {
           riskLevel?: string;
           summary?: Record<string, unknown>;
+          dependentList?: unknown;
         };
         const risk = impact.riskLevel ?? "unknown";
-        const reaching = ["callers", "directImporters", "directDependents", "memberLevelCallers"]
-          .map((k) => impact.summary?.[k])
-          .filter((n): n is number => typeof n === "number")
-          .reduce((a, b) => a + b, 0);
+        const reaching = dependentCount(impact) ?? 0;
         sections.push(
           `**Change risk:** ${risk.toUpperCase()} (${reaching} callers/importers/dependents reach it)`,
           ""

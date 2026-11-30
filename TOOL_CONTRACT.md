@@ -119,7 +119,7 @@ Error: <error message>
 | `target` | string | yes | Symbol name or file path to assess |
 
 **Behavior:**
-1. Runs `ix impact <target> --format json` — reads `riskLevel`, `riskSummary`, `atRiskBehavior`, `propagationBuckets[].region`, and the counts under `summary`: `callers`/`callees` for a function, `directImporters`/`directDependents`/`memberLevelCallers`/`members` for a file or other container. "Total reaching it" is their sum.
+1. Runs `ix impact <target> --format json` — reads `riskLevel`, `riskSummary`, `atRiskBehavior`, `propagationBuckets[].region`, and the counts under `summary`: `callers`/`callees` for a function, `directImporters`/`directDependents`/`memberLevelCallers`/`members` for a file or other container. "Total reaching it" counts dependents as `ix-decide` does: the larger of the file-level count (`dependentList`, or `directImporters + directDependents` on an older Ix), `memberLevelCallers` and `callers`, not their sum.
 2. **Low risk + < 3 reaching it:** stops here, returns safe-to-proceed verdict
 3. **Medium/high/critical:** for a function, also runs `ix callers <target> --limit 20` (`results[]`) for key callers; for a file, lists Ix's `topImpactedMembers`
 4. Returns risk report with verdict and recommended action
@@ -141,7 +141,7 @@ Risk levels: `low` → `SAFE TO PROCEED`, `medium` → `REVIEW CALLERS FIRST`, `
 - Direct dependents: 0
 - Callers of its members: 33
 - Members: 4
-- Total reaching it: 51
+- Total reaching it: 33
 - Subsystems affected: Runtime, Explain, Plugins, Impact
 
 **Key callers:**
@@ -262,10 +262,11 @@ ix map          # build initial graph
 | `include` | array | no | `["briefing"]` | What to fetch: `decisions`, `bugs`, `changes`, `briefing` |
 
 **Behavior:**
-- Runs `ix briefing --format json` to check Pro availability
+- Runs `ix briefing --format json`; Pro is available when it succeeds, even with a `null` revision (the revision line is then left out)
 - If Pro is unavailable, returns a graceful message explaining what requires Pro
 - If Pro is available, fetches the requested data sections
-- With `topic`, runs `ix decisions --topic <topic>` for filtered decisions
+- With `topic`, runs `ix decisions --topic <topic>` for filtered decisions. Only if ix answers `unknown command 'decisions'` (newer Pro) does it run `ix decide list --topic <topic>`
+- If the decisions can't be listed, shows the error, then the briefing's recent decisions, marked as not filtered by topic. An empty list for the topic is shown as none
 
 **Pro features:**
 - `decisions` — recorded architectural decisions

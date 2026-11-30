@@ -7,7 +7,7 @@
  * for a symbol or the workspace. Requires Ix Pro.
  */
 
-import { safeRun } from "../runtime/cli.ts";
+import { failureDetail, runIx } from "../runtime/cli.ts";
 import { formatIxError, parseIxError, type IxError } from "../runtime/ix-error.ts";
 import { toolCwd } from "../runtime/paths.ts";
 
@@ -54,35 +54,21 @@ export async function execute(
   const dir = toolCwd(context);
   const include = params.include ?? ["briefing"];
 
-  // Check Pro availability via briefing
+  // Pro is there when `ix briefing` succeeds. Not when it has a `revision`:
+  // that is null until something has been ingested. On OSS `ix briefing` is a
+  // Pro stub that exits non-zero with nothing on stdout. A Pro CLI that cannot
+  // answer (unmapped workspace, empty graph) says so in an error record; that
+  // is not "Pro is unavailable".
   let proAvailable = false;
-  let briefingData: {
-    revision?: string;
-    recentDecisions?: unknown[];
-    openBugs?: unknown[];
-    recentChanges?: unknown[];
-    activeGoals?: unknown[];
-    activePlans?: unknown[];
-  } = {};
-
+  let briefingData: Briefing = {};
   let briefingErr: IxError | null = null;
-  if (include.includes("briefing") || !params.topic) {
-    try {
-      // On OSS `ix briefing` is a Pro stub: it exits non-zero with nothing on
-      // stdout, so safeRun still returns null and Pro stays undetected. What
-      // changes is a Pro CLI that exits non-zero while reporting why.
-      const output = await safeRun(["briefing", "--format", "json"], dir);
-      if (output === null) throw new Error("no output");
-      // A Pro CLI that cannot answer (unmapped workspace, empty graph) says so
-      // in an error record; that is not "Pro is unavailable".
-      briefingErr = parseIxError(output);
-      const parsed = JSON.parse(output);
-      if (parsed.revision) {
-        proAvailable = true;
-        briefingData = parsed;
-      }
-    } catch {
-      // Pro not available
+  const briefing = await runIx(["briefing", "--format", "json"], dir);
+  if (briefing?.stdout.trim()) {
+    briefingErr = parseIxError(briefing.stdout);
+    const parsed = briefing.exitCode === 0 && !briefingErr ? parseJson(briefing.stdout) : null;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      proAvailable = true;
+      briefingData = parsed as Briefing;
     }
   }
 
@@ -103,55 +89,38 @@ export async function execute(
   const sections: string[] = [
     `## ix-history${params.topic ? `: ${params.topic}` : ""}`,
     "",
-    `**Revision:** ${briefingData.revision}`,
-    "",
   ];
+  if (briefingData.revision != null) sections.push(`**Revision:** ${briefingData.revision}`, "");
 
   // Decisions
   if (include.includes("decisions") || include.includes("briefing")) {
-    if (params.topic) {
-      try {
-        const output = await safeRun(["decisions", "--topic", params.topic, "--format", "json"], dir);
-        if (output === null) throw new Error("no output");
-        // A failed run prints an error record on stdout (`{"error": ...}`,
-        // exit non-zero). It has no `decisions`, and reading it as a result
-        // said "none" instead of falling back to the briefing's.
-        const decisionsErr = parseIxError(output);
-        if (decisionsErr) throw new Error(decisionsErr.code);
-        const parsed = JSON.parse(output);
-        sections.push(formatDecisions(parsed.decisions ?? []));
-      } catch {
-        sections.push(
-          formatDecisions(
-            (briefingData.recentDecisions as { title?: string; summary?: string; date?: string }[]) ?? []
-          )
-        );
-      }
-    } else {
+    const found = params.topic ? await fetchDecisions(params.topic, dir) : null;
+    if (found && "error" in found) {
       sections.push(
-        formatDecisions(
-          (briefingData.recentDecisions as { title?: string; summary?: string; date?: string }[]) ?? []
-        )
+        `**Decisions on this topic:** could not be listed — ${found.error}`,
+        "The briefing's decisions below are not filtered by topic.",
+        "",
       );
     }
+    sections.push(
+      formatDecisions(found && "decisions" in found ? found.decisions : rows<Decision>(briefingData.recentDecisions)),
+    );
   }
 
   // Bugs
   if (include.includes("bugs") || include.includes("briefing")) {
-    const bugs = (briefingData.openBugs as { title?: string; severity?: string; affects?: string }[]) ?? [];
-    sections.push(formatBugs(bugs));
+    sections.push(formatBugs(rows<Bug>(briefingData.openBugs)));
   }
 
   // Recent changes
   if (include.includes("changes") || include.includes("briefing")) {
-    const changes = (briefingData.recentChanges as { summary?: string; date?: string; author?: string }[]) ?? [];
-    sections.push(formatChanges(changes));
+    sections.push(formatChanges(rows<Change>(briefingData.recentChanges)));
   }
 
   // Goals and plans (briefing only)
   if (include.includes("briefing")) {
-    const goals = (briefingData.activeGoals as { title?: string; id?: string }[]) ?? [];
-    const plans = (briefingData.activePlans as { title?: string; id?: string; status?: string }[]) ?? [];
+    const goals = rows<Named>(briefingData.activeGoals);
+    const plans = rows<Plan>(briefingData.activePlans);
     if (goals.length > 0) sections.push(formatGoals(goals));
     if (plans.length > 0) sections.push(formatPlans(plans));
   }
@@ -159,65 +128,127 @@ export async function execute(
   return sections.join("\n");
 }
 
-function formatDecisions(
-  decisions: { title?: string; summary?: string; date?: string }[]
-): string {
+/** The `ix briefing --format json` fields this tool reads. */
+type Briefing = {
+  revision?: number | string | null;
+  recentDecisions?: unknown;
+  openBugs?: unknown;
+  recentChanges?: unknown;
+  activeGoals?: unknown;
+  activePlans?: unknown;
+};
+
+// Ix Pro names most records with `name`, bugs with `title`; a decision listed
+// by `ix decide list` is a graph node, with its rationale under `attrs`.
+type Named = { name?: string; title?: string; id?: string; attrs?: { title?: string; rationale?: string } | null };
+type Decision = Named & { rationale?: string; summary?: string; date?: string };
+type Bug = Named & { severity?: string; affects?: string };
+type Plan = Named & { status?: string };
+type Change = { intent?: string | null; summary?: string; timestamp?: string | null; date?: string; author?: string };
+
+function titleOf(r: Named): string {
+  return r.title || r.name || r.attrs?.title || "(untitled)";
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** The records in a list field; none when the field is null, missing or not a list. */
+function rows<T>(value: unknown): T[] {
+  return Array.isArray(value) ? (value.filter((r) => r !== null && typeof r === "object") as T[]) : [];
+}
+
+type DecisionsResult = { decisions: Decision[] } | { error: string };
+
+/**
+ * The decisions on `topic`, or why they could not be listed.
+ *
+ * Ix Pro 0.2.0 and older have `ix decisions`; newer Pro replaced it with
+ * `ix decide list`. `ix decisions` always runs first, and `ix decide list` only
+ * when ix says it has no such command, not after any other error (a backend
+ * that is down, a timeout): Pro 0.2.0 has no `list` subcommand, and its
+ * `ix decide` records decisions. Both commands print a bare array;
+ * `{"decisions": [...]}` is accepted too. An error record is an error, never
+ * "no decisions".
+ */
+async function fetchDecisions(topic: string, dir: string): Promise<DecisionsResult> {
+  const options = ["--topic", topic, "--format", "json"];
+  let run = await runIx(["decisions", ...options], dir);
+  if (run && !run.timedOut && run.exitCode !== 0 && UNKNOWN_DECISIONS.test(stripAnsi(run.stderr))) {
+    run = await runIx(["decide", "list", ...options], dir);
+  }
+  const ixErr = run ? parseIxError(run.stdout) : null;
+  if (ixErr) return { error: ixErr.message };
+  if (!run || run.exitCode !== 0) return { error: stripAnsi(failureDetail(run)) };
+  const parsed = parseJson(run.stdout);
+  const list = Array.isArray(parsed) ? parsed : (parsed as { decisions?: unknown } | null)?.decisions;
+  return Array.isArray(list) ? { decisions: rows<Decision>(list) } : { error: "ix printed no list of decisions" };
+}
+
+const UNKNOWN_DECISIONS = /^error: unknown command 'decisions'/m;
+
+/** ix colours its stderr even when piped. */
+function stripAnsi(text: string): string {
+  return text.replace(/\u001b\[[0-9;]*m/g, "");
+}
+
+function formatDecisions(decisions: Decision[]): string {
   if (decisions.length === 0) return "**Recent decisions:** none\n";
   const lines = [`**Recent decisions** (${decisions.length}):`];
   for (const d of decisions.slice(0, 5)) {
-    const title = d.title ?? "(untitled)";
     const date = d.date ? ` — ${d.date}` : "";
-    lines.push(`- ${title}${date}`);
-    if (d.summary) lines.push(`  ${d.summary}`);
+    lines.push(`- ${titleOf(d)}${date}`);
+    const why = d.summary || d.rationale || d.attrs?.rationale;
+    if (why) lines.push(`  ${why}`);
   }
   return lines.join("\n") + "\n";
 }
 
-function formatBugs(
-  bugs: { title?: string; severity?: string; affects?: string }[]
-): string {
+function formatBugs(bugs: Bug[]): string {
   if (bugs.length === 0) return "**Open bugs:** none\n";
   const lines = [`**Open bugs** (${bugs.length}):`];
   for (const b of bugs.slice(0, 5)) {
     const sev = b.severity ? ` [${b.severity}]` : "";
     const affects = b.affects ? ` — affects \`${b.affects}\`` : "";
-    lines.push(`- ${b.title ?? "(untitled)"}${sev}${affects}`);
+    lines.push(`- ${titleOf(b)}${sev}${affects}`);
   }
   return lines.join("\n") + "\n";
 }
 
-function formatChanges(
-  changes: { summary?: string; date?: string; author?: string }[]
-): string {
+function formatChanges(changes: Change[]): string {
   if (changes.length === 0) return "**Recent changes:** none\n";
   const lines = [`**Recent changes** (${changes.length}):`];
   for (const c of changes.slice(0, 5)) {
-    const date = c.date ? ` (${c.date})` : "";
+    const when = c.date || c.timestamp;
+    const date = when ? ` (${when})` : "";
     const author = c.author ? ` by ${c.author}` : "";
-    lines.push(`- ${c.summary ?? "(no summary)"}${author}${date}`);
+    lines.push(`- ${c.summary || c.intent || "(no summary)"}${author}${date}`);
   }
   return lines.join("\n") + "\n";
 }
 
-function formatGoals(goals: { title?: string; id?: string }[]): string {
+function formatGoals(goals: Named[]): string {
   if (goals.length === 0) return "";
   const lines = ["**Active goals:**"];
   for (const g of goals) {
     const id = g.id ? ` (${g.id})` : "";
-    lines.push(`- ${g.title ?? "(untitled)"}${id}`);
+    lines.push(`- ${titleOf(g)}${id}`);
   }
   return lines.join("\n") + "\n";
 }
 
-function formatPlans(
-  plans: { title?: string; id?: string; status?: string }[]
-): string {
+function formatPlans(plans: Plan[]): string {
   if (plans.length === 0) return "";
   const lines = ["**Active plans:**"];
   for (const p of plans) {
     const id = p.id ? ` (${p.id})` : "";
     const status = p.status ? ` [${p.status}]` : "";
-    lines.push(`- ${p.title ?? "(untitled)"}${id}${status}`);
+    lines.push(`- ${titleOf(p)}${id}${status}`);
   }
   return lines.join("\n") + "\n";
 }

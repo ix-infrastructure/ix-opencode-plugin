@@ -11,6 +11,7 @@ import { runIx, safeRun, failureDetail } from "../runtime/cli.ts";
 import { formatIxError, parseIxError } from "../runtime/ix-error.ts";
 import { mapStaleFromJson, mapStaleLine, type MapStale } from "../runtime/map-stale.ts";
 import { toolCwd } from "../runtime/paths.ts";
+import { dependentCount as countDependents } from "./ix-decide.ts";
 
 export const name = "ix-impact";
 export const description =
@@ -61,7 +62,7 @@ export async function execute(
   const risk = typeof impact.riskLevel === "string" ? impact.riskLevel.toLowerCase() : "unknown";
   const summary = impact.summary ?? {};
   const isContainer = typeof summary.callers !== "number";
-  const dependentCount = dependentsOf(summary);
+  const dependentCount = countDependents(impact) ?? 0;
   const subsystems = [
     ...new Set(
       (impact.propagationBuckets ?? [])
@@ -145,6 +146,7 @@ type ImpactRecord = {
   atRiskBehavior?: string[];
   summary?: ImpactSummary;
   callerList?: { name?: string; kind?: string }[];
+  dependentList?: unknown;
   topImpactedMembers?: { name?: string; path?: string; callerCount?: number }[];
   propagationBuckets?: { region?: string; count?: number }[];
   graph?: { status?: string; message?: string; fix?: string };
@@ -160,13 +162,6 @@ type ImpactSummary = {
 };
 
 type Caller = { name: string; path?: string; note?: string };
-
-/** Everything that reaches the target: the same total Ix's risk inference uses. */
-function dependentsOf(s: ImpactSummary): number {
-  return [s.callers, s.directImporters, s.directDependents, s.memberLevelCallers]
-    .filter((n): n is number => typeof n === "number")
-    .reduce((a, b) => a + b, 0);
-}
 
 type ReportArgs = {
   target: string;
