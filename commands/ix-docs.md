@@ -132,6 +132,7 @@ Filter results by path prefix after retrieval if scoped to a subsystem.
 ```bash
 ix decisions --format json
 ```
+Only if ix answers `unknown command 'decisions'`, run `ix decide list --format json` instead. Never run it first, and never add `--rationale`: Ix Pro 0.2.0 has no `list` subcommand, and its `ix decide` records decisions. Report any other error, except that Ix Pro is required: then skip this step.
 
 **Skip for symbol-level or single-module targets.**
 
